@@ -1,65 +1,37 @@
 import urllib.request
 import urllib.parse
 import json
-import sys
+import os
 
-def refresh_token(client_id, refresh_token_val):
-    attempts = [
-        {
-            "name": "Microsoft Common Endpoint (with scope)",
-            "url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-            "scope": "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/POP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-            "redirect_uri": "https://login.microsoftonline.com/common/oauth2/nativeclient"
-        },
-        {
-            "name": "Live.com Endpoint (with desktop redirect)",
-            "url": "https://login.live.com/oauth20_token.srf",
-            "scope": "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/POP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-            "redirect_uri": "https://login.live.com/oauth20_desktop.srf"
-        },
-        {
-            "name": "Live.com Endpoint (with nativeclient redirect)",
-            "url": "https://login.live.com/oauth20_token.srf",
-            "scope": "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/POP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-            "redirect_uri": "https://login.microsoftonline.com/common/oauth2/nativeclient"
-        },
-        {
-            "name": "Microsoft Common Endpoint (no scope)",
-            "url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-            "scope": None,
-            "redirect_uri": "https://login.microsoftonline.com/common/oauth2/nativeclient"
-        },
-        {
-            "name": "Live.com Endpoint (no scope, desktop redirect)",
-            "url": "https://login.live.com/oauth20_token.srf",
-            "scope": None,
-            "redirect_uri": "https://login.live.com/oauth20_desktop.srf"
-        }
-    ]
+from config import build_refresh_attempts, ensure_data_dirs, load_config_from_args
+
+
+def refresh_token(client_id, refresh_token_val, config):
+    attempts = build_refresh_attempts(config)
     
     last_error = None
     for attempt in attempts:
         print(f"正在尝试使用 {attempt['name']} 刷新...")
         data = {
-            'client_id': client_id,
-            'grant_type': 'refresh_token',
-            'refresh_token': refresh_token_val,
+            "client_id": client_id,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token_val,
         }
-        if attempt['scope']:
-            data['scope'] = attempt['scope']
-        if attempt['redirect_uri']:
-            data['redirect_uri'] = attempt['redirect_uri']
+        if attempt["scope"]:
+            data["scope"] = attempt["scope"]
+        if attempt["redirect_uri"]:
+            data["redirect_uri"] = attempt["redirect_uri"]
             
-        encoded_data = urllib.parse.urlencode(data).encode('utf-8')
-        req = urllib.request.Request(attempt['url'], data=encoded_data, method='POST')
-        req.add_header('Content-Type', 'application/x-www-form-urlencoded')
+        encoded_data = urllib.parse.urlencode(data).encode("utf-8")
+        req = urllib.request.Request(attempt["url"], data=encoded_data, method="POST")
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
         
         try:
             with urllib.request.urlopen(req) as response:
-                res_body = response.read().decode('utf-8')
+                res_body = response.read().decode("utf-8")
                 return json.loads(res_body), None
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode('utf-8')
+            error_body = e.read().decode("utf-8")
             try:
                 err_json = json.loads(error_body)
                 print(f"  失败原因: {err_json.get('error')} - {err_json.get('error_description')}")
@@ -73,9 +45,8 @@ def refresh_token(client_id, refresh_token_val):
             
     return None, last_error
 
-import os
 
-def process_single_line(line):
+def process_single_line(line, config):
     parts = line.strip().split("----")
     if len(parts) < 4:
         return None, "账号数据格式不正确，分割后少于4个部分"
@@ -89,7 +60,7 @@ def process_single_line(line):
     print(f"正在尝试刷新账号: {email}")
     print(f"Client ID: {client_id}")
     
-    res, error = refresh_token(client_id, old_refresh_token)
+    res, error = refresh_token(client_id, old_refresh_token, config)
     if error:
         print(f"账号 {email} 刷新失败。")
         return None, error
@@ -102,10 +73,13 @@ def process_single_line(line):
         return new_line, None
 
 def main():
-    os.makedirs("data", exist_ok=True)
-    input_file = "data/accounts.txt"
-    success_file = "data/accounts_refreshed.txt"
-    failed_file = "data/accounts_failed.txt"
+    config, config_path = load_config_from_args("Hotmail OAuth2 API 快速刷新工具")
+    ensure_data_dirs(config)
+    data_config = config["data"]
+    input_file = data_config["input_file"]
+    success_file = data_config["success_file"]
+    failed_file = data_config["failed_file"]
+    print(f"配置文件: {config_path if os.path.exists(config_path) else '未找到，使用内置默认值'}")
     
     if os.path.exists(input_file):
         print(f"检测到 {input_file} 文件，开启批量刷新模式...")
@@ -120,7 +94,7 @@ def main():
         with open(success_file, "w", encoding="utf-8") as sf, open(failed_file, "w", encoding="utf-8") as ff:
             for i, line in enumerate(lines, 1):
                 print(f"\n进度: {i}/{len(lines)}")
-                new_line, error = process_single_line(line)
+                new_line, error = process_single_line(line, config)
                 if new_line:
                     sf.write(new_line + "\n")
                     sf.flush()

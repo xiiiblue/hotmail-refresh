@@ -20,9 +20,22 @@
   - 刷新成功自动生成 `data/accounts_refreshed.txt`；失败则输出 `data/accounts_failed.txt` 并保存对应的报错现场截图。
 - **`@c:/Users/bluexiii/Documents/code/workspace/hotmail-refresh/refresh.py`**：
   基于纯 API（不启动浏览器）的快速 Token 刷新脚本，用于在 Refresh Token 未过期时进行常规刷新。
+- **`@c:/Users/bluexiii/Documents/code/workspace/hotmail-refresh/config.py`**：
+  共享配置加载模块。`automate_login.py` 和 `refresh.py` 均通过它读取内置默认值、`config.json` 或 `--config` 指定的 JSON 配置文件。
+- **`@c:/Users/bluexiii/Documents/code/workspace/hotmail-refresh/config.example.json`**：
+  可提交的配置模板，只允许包含路径、IMAP、OAuth、浏览器和等待参数，不允许放真实账号、密码、RefreshToken 或辅助邮箱密码。
 - **`@c:/Users/bluexiii/Documents/code/workspace/hotmail-refresh/data/accounts.txt`**：*(已加入 Git 忽略)*
   批量待处理账号列表。每行格式为：
   `邮箱----密码----ClientID----RefreshToken----辅助邮箱----辅助邮箱密码`
+
+---
+
+## ⚙️ 配置文件规范
+- 默认读取 `config.json`，也支持通过 `--config path/to/config.json` 指定配置文件。配置文件不存在时必须回退到 `config.py` 中的内置默认值，保持现有 `data/accounts.txt` 流程可用。
+- `config.json` 是本地私有配置，必须被 `.gitignore` 忽略；`config.example.json` 可提交，但只能包含示例运行参数。
+- 账号、密码、RefreshToken、辅助邮箱密码等敏感数据只能放在被忽略的账号数据文件中，不要写入任何配置模板、README 或 AGENTS。
+- 可配置项包括数据文件路径、调试输出目录、IMAP 主机/端口/SSL/超时/轮询节奏、OAuth 端点和 scope、浏览器 headless/user-agent，以及主要等待和重定向 code 轮询参数。
+- 不要把 `delete window.PublicKeyCredential;`、`nativeclient` 事件监听、新旧微软验证页面选择器做成可关闭配置；这些是已验证的稳定性和绕过机制。
 
 ---
 

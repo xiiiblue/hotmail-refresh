@@ -13,5 +13,6 @@ trace_*
 __pycache__/
 *.pyc
 .env
+config.json
 .vscode/
 .idea/

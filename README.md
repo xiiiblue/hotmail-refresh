@@ -52,7 +52,26 @@
    - 成功账号保存在 `data/accounts_refreshed.txt`。
    - 失败账号与错误详情保存在 `data/accounts_failed.txt`，并在本地生成对应的错误现场截图。
 
-### 3. API 快速刷新模式 (不启动浏览器)
+### 3. 配置文件
+
+脚本默认读取 `config.json`。如果该文件不存在，会使用代码内置默认值，行为与当前默认 `data/accounts.txt` 流程一致。
+
+公开仓库只提交 `config.example.json`；本地使用时可复制为 `config.json` 后调整：
+
+```bash
+cp config.example.json config.json
+```
+
+也可以通过命令行指定其它配置文件：
+
+```bash
+python automate_login.py --config config.local.json
+python refresh.py --config config.local.json
+```
+
+当前支持配置数据文件路径、IMAP服务器、OAuth端点、浏览器headless/user-agent和主要等待/轮询参数。账号、密码、RefreshToken、辅助邮箱密码仍然只放在 `data/accounts.txt` 中，不要写入配置文件。
+
+### 4. API快速刷新模式(不启动浏览器)
 
 若您的 Refresh Token 尚未过期，只想快速用 API 置换新的 Access Token，可运行：
 ```bash

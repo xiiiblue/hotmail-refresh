@@ -2,19 +2,32 @@ import urllib.request
 import urllib.parse
 import json
 import re
-import sys
 import time
 import imaplib
 import email
 import os
 from email.header import decode_header
-from playwright.sync_api import sync_playwright
 
-def get_highest_mail_id(user, password):
-    host = "mail.hotday.top"
-    port = 993
+from config import ensure_data_dirs, load_config_from_args
+
+
+def connect_imap(config):
+    imap_config = config["imap"]
+    host = imap_config["host"]
+    port = imap_config["port"]
+    timeout = imap_config["timeout_seconds"]
+    if imap_config.get("ssl", True):
+        return imaplib.IMAP4_SSL(host, port, timeout=timeout)
+    return imaplib.IMAP4(host, port, timeout=timeout)
+
+
+def debug_path(config, filename):
+    return os.path.join(config["data"]["debug_dir"], filename)
+
+
+def get_highest_mail_id(user, password, config):
     try:
-        mail = imaplib.IMAP4_SSL(host, port, timeout=15)
+        mail = connect_imap(config)
         mail.login(user, password)
         mail.select("INBOX")
         status, messages = mail.search(None, "ALL")
@@ -27,15 +40,17 @@ def get_highest_mail_id(user, password):
         print(f"[IMAP] 获取初始最大邮件ID失败: {e}")
     return 0
 
-def poll_for_new_code(user, password, initial_max_id):
-    host = "mail.hotday.top"
-    port = 993
-    print(f"[IMAP] 开始轮询新邮件 (当前最大ID: {initial_max_id})...")
+def poll_for_new_code(user, password, initial_max_id, config):
+    imap_config = config["imap"]
+    print(
+        f"[IMAP] 开始轮询新邮件 "
+        f"(host: {imap_config['host']}:{imap_config['port']}, 当前最大ID: {initial_max_id})..."
+    )
     
-    for attempt in range(15):  # 轮询 15 次，每次间隔 4 秒，共 60 秒
-        time.sleep(4)
+    for attempt in range(imap_config["poll_attempts"]):
+        time.sleep(imap_config["poll_interval_seconds"])
         try:
-            mail = imaplib.IMAP4_SSL(host, port, timeout=15)
+            mail = connect_imap(config)
             mail.login(user, password)
             mail.select("INBOX")
             status, messages = mail.search(None, "ALL")
@@ -86,22 +101,20 @@ def poll_for_new_code(user, password, initial_max_id):
     print("[IMAP] 未能轮询到新验证码邮件。")
     return None
 
-def exchange_code_for_tokens(client_id, code):
+def exchange_code_for_tokens(client_id, code, config):
     print("\n[OAuth2] 正在向微软服务器兑换 Access Token 和 Refresh Token...")
-    url = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-    scope = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/POP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
-    redirect_uri = "https://login.microsoftonline.com/common/oauth2/nativeclient"
+    oauth_config = config["oauth"]
     
     data = {
         'client_id': client_id,
         'grant_type': 'authorization_code',
         'code': code,
-        'redirect_uri': redirect_uri,
-        'scope': scope
+        'redirect_uri': oauth_config["nativeclient_redirect_uri"],
+        'scope': oauth_config["scope"]
     }
     
     encoded_data = urllib.parse.urlencode(data).encode('utf-8')
-    req = urllib.request.Request(url, data=encoded_data, method='POST')
+    req = urllib.request.Request(oauth_config["token_url"], data=encoded_data, method='POST')
     req.add_header('Content-Type', 'application/x-www-form-urlencoded')
     
     try:
@@ -117,7 +130,9 @@ def exchange_code_for_tokens(client_id, code):
     except Exception as e:
         return None, str(e)
 
-def auto_login_and_refresh(account_line):
+def auto_login_and_refresh(account_line, config):
+    from playwright.sync_api import sync_playwright
+
     parts = account_line.strip().split("----")
     if len(parts) < 6:
         print("错误: 账号格式不正确，缺少辅助邮箱或辅助密码信息！")
@@ -134,12 +149,15 @@ def auto_login_and_refresh(account_line):
     print(f"辅助邮箱: {recovery_email}")
     
     # 获取初始的最大邮件ID
-    initial_max_id = get_highest_mail_id(recovery_email, recovery_password)
+    initial_max_id = get_highest_mail_id(recovery_email, recovery_password, config)
+    browser_config = config["browser"]
+    oauth_config = config["oauth"]
+    waits = config["waits"]
     
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True) # 可以用 Headless=True 运行，因为现在已经知道具体元素了
+        browser = p.chromium.launch(headless=browser_config["headless"])
         context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            user_agent=browser_config["user_agent"]
         )
         page = context.new_page()
         page.add_init_script("delete window.PublicKeyCredential;")
@@ -164,13 +182,13 @@ def auto_login_and_refresh(account_line):
         
         try:
             # 授权链接
-            auth_url = (
-                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
-                f"?client_id={client_id}"
-                "&response_type=code"
-                "&redirect_uri=https://login.microsoftonline.com/common/oauth2/nativeclient"
-                "&scope=offline_access%20https://outlook.office.com/IMAP.AccessAsUser.All%20https://outlook.office.com/POP.AccessAsUser.All%20https://outlook.office.com/SMTP.Send"
-            )
+            auth_params = {
+                "client_id": client_id,
+                "response_type": "code",
+                "redirect_uri": oauth_config["nativeclient_redirect_uri"],
+                "scope": oauth_config["scope"],
+            }
+            auth_url = f"{oauth_config['authorize_url']}?{urllib.parse.urlencode(auth_params)}"
             
             print("[Browser] 正在打开授权页面...")
             page.goto(auth_url)
@@ -180,13 +198,13 @@ def auto_login_and_refresh(account_line):
             print("[Browser] 输入邮箱...")
             page.locator('input[type="email"], input[name="loginfmt"]').fill(email_addr)
             page.keyboard.press("Enter")
-            time.sleep(3)
+            time.sleep(waits["after_email_submit_seconds"])
             
             # 输入密码
             print("[Browser] 输入密码...")
             page.locator('input[type="password"], input[name="passwd"]').fill(password)
             page.keyboard.press("Enter")
-            time.sleep(6) # 给与充足的载入时间
+            time.sleep(waits["after_password_submit_seconds"])
             
             # ====== 辅助函数：在给定页面上检测并处理验证码 ======
             def handle_otc_page(pg, label=""):
@@ -199,15 +217,15 @@ def auto_login_and_refresh(account_line):
                 )
                 otc_input = pg.locator(otc_selectors)
                 try:
-                    otc_input.wait_for(state="visible", timeout=15000)
+                    otc_input.wait_for(state="visible", timeout=waits["otc_input_timeout_ms"])
                 except Exception:
                     print(f"[Browser] {label}未检测到验证码输入框")
                     # 调试：截图并保存 HTML
                     try:
                         safe_name = re.sub(r'[^a-zA-Z0-9]', '_', email_addr)
-                        pg.screenshot(path=f"data/debug_otc_not_found_{safe_name}.png", full_page=True)
+                        pg.screenshot(path=debug_path(config, f"debug_otc_not_found_{safe_name}.png"), full_page=True)
                         html = pg.content()
-                        with open(f"data/debug_otc_{safe_name}.html", "w", encoding="utf-8") as hf:
+                        with open(debug_path(config, f"debug_otc_{safe_name}.html"), "w", encoding="utf-8") as hf:
                             hf.write(html)
                         # 打印所有可见 input 和 button
                         all_inputs = pg.query_selector_all("input")
@@ -226,7 +244,7 @@ def auto_login_and_refresh(account_line):
                     return False
             
                 print(f"[Browser] {label}已检测到验证码输入框！")
-                verification_code = poll_for_new_code(recovery_email, recovery_password, initial_max_id)
+                verification_code = poll_for_new_code(recovery_email, recovery_password, initial_max_id, config)
                 if not verification_code:
                     print(f"[Browser] {label}未能从辅助邮箱获取验证码！")
                     return False
@@ -309,7 +327,7 @@ def auto_login_and_refresh(account_line):
                 # Step 2: 查找 proof-confirmation-email-input（新版选择器）
                 confirm_input = pg.locator('#proof-confirmation-email-input, input[id="proof-confirmation-email-input"]')
                 try:
-                    confirm_input.wait_for(state="visible", timeout=10000)
+                    confirm_input.wait_for(state="visible", timeout=waits["proof_input_timeout_ms"])
                     print(f"[Browser] {label}检测到邮箱确认输入框，填入: {recovery_email}")
                     confirm_input.fill(recovery_email)
                     time.sleep(1)
@@ -332,7 +350,7 @@ def auto_login_and_refresh(account_line):
                 proof_selectors = '#iProofEmail, input[name="iProofEmail"], input[id="iProofEmail"]'
                 proof_input = pg.locator(proof_selectors)
                 try:
-                    proof_input.wait_for(state="visible", timeout=8000)
+                    proof_input.wait_for(state="visible", timeout=waits["legacy_proof_input_timeout_ms"])
                     print(f"[Browser] {label}检测到旧版辅助邮箱输入框，填入: {recovery_email}")
                     proof_input.fill(recovery_email)
                     time.sleep(1)
@@ -350,7 +368,7 @@ def auto_login_and_refresh(account_line):
                     # 等待页面跳转
                     print(f"[Browser] {label}等待页面跳转...")
                     try:
-                        pg.wait_for_url("**/identity/confirm**", timeout=15000)
+                        pg.wait_for_url("**/identity/confirm**", timeout=waits["identity_confirm_timeout_ms"])
                         print(f"[Browser] {label}成功跳转到 identity/confirm 页面")
                     except Exception:
                         print(f"[Browser] {label}页面跳转后 URL: {pg.url}")
@@ -368,7 +386,7 @@ def auto_login_and_refresh(account_line):
                 print("[Browser] 检测到 oauth20_authorize.srf 安全验证页面...")
                 # 等待页面完全加载
                 try:
-                    page.wait_for_load_state("networkidle", timeout=10000)
+                    page.wait_for_load_state("networkidle", timeout=waits["networkidle_timeout_ms"])
                 except Exception:
                     pass
             
@@ -378,21 +396,21 @@ def auto_login_and_refresh(account_line):
                     # 触发发送验证码后，等待 OTC 输入框出现
                     print("[Browser] 等待验证码输入框...")
                     try:
-                        page.wait_for_load_state("networkidle", timeout=10000)
+                        page.wait_for_load_state("networkidle", timeout=waits["networkidle_timeout_ms"])
                     except Exception:
                         pass
                     handle_otc_page(page, "[post-send-code] ")
                 else:
                     # 没有任何输入框，截图记录
                     safe_name = re.sub(r'[^a-zA-Z0-9]', '_', email_addr)
-                    page.screenshot(path=f"data/debug_no_proof_{safe_name}.png", full_page=True)
+                    page.screenshot(path=debug_path(config, f"debug_no_proof_{safe_name}.png"), full_page=True)
                     print(f"[Browser] 警告: 未找到辅助邮箱输入框，截图已保存")
             
             # === 阶段2：处理 identity/confirm 页面（密码登录后直接跳转） ===
             elif "identity/confirm" in current_url:
                 print("[Browser] 直接进入 identity/confirm 页面...")
                 try:
-                    page.wait_for_load_state("networkidle", timeout=10000)
+                    page.wait_for_load_state("networkidle", timeout=waits["networkidle_timeout_ms"])
                 except Exception:
                     pass
                 # 可能需要先填辅助邮箱，也可能直接是 OTC
@@ -406,14 +424,14 @@ def auto_login_and_refresh(account_line):
             elif "ppsecure/post.srf" in current_url:
                 print("[Browser] 检测到 ppsecure/post.srf 页面（可能是验证中间页）...")
                 try:
-                    page.wait_for_load_state("networkidle", timeout=10000)
+                    page.wait_for_load_state("networkidle", timeout=waits["networkidle_timeout_ms"])
                 except Exception:
                     pass
                 # 尝试在这个页面上找辅助邮箱或验证码输入框
                 proof_submitted = handle_send_code_flow(page, "[ppsecure] ")
                 if proof_submitted:
                     try:
-                        page.wait_for_load_state("networkidle", timeout=10000)
+                        page.wait_for_load_state("networkidle", timeout=waits["networkidle_timeout_ms"])
                     except Exception:
                         pass
                     handle_otc_page(page, "[ppsecure-post] ")
@@ -444,7 +462,7 @@ def auto_login_and_refresh(account_line):
             print("[Browser] 正在等待重定向到 nativeclient 以获取授权 code...")
             
             code = None
-            for _ in range(15):
+            for _ in range(waits["redirect_code_attempts"]):
                 if captured_urls:
                     print("[Browser] 成功通过实时事件拦截到授权 URL!")
                     parsed = urllib.parse.urlparse(captured_urls[0])
@@ -460,7 +478,7 @@ def auto_login_and_refresh(account_line):
                     if 'code' in params:
                         code = params['code'][0]
                         break
-                time.sleep(1)
+                time.sleep(waits["redirect_code_interval_seconds"])
                 
             if not code and captured_urls:
                 parsed = urllib.parse.urlparse(captured_urls[0])
@@ -484,7 +502,7 @@ def auto_login_and_refresh(account_line):
                 return None, f"未能在最终页面拦截到 code (URL: {current_url})"
                 
             # 3. 兑换 tokens
-            res, error = exchange_code_for_tokens(client_id, code)
+            res, error = exchange_code_for_tokens(client_id, code, config)
             if error:
                 return None, error
             else:
@@ -493,9 +511,9 @@ def auto_login_and_refresh(account_line):
             error_msg = str(e)
             print(f"[Browser Error] 出现异常: {error_msg}")
             try:
-                os.makedirs("data", exist_ok=True)
+                os.makedirs(config["data"]["debug_dir"], exist_ok=True)
                 safe_email = re.sub(r'[^a-zA-Z0-9]', '_', email_addr)
-                screenshot_path = f"data/error_{safe_email}.png"
+                screenshot_path = debug_path(config, f"error_{safe_email}.png")
                 page.screenshot(path=screenshot_path)
                 print(f"[Browser Error] 错误截图已保存至: {screenshot_path}")
             except Exception as se:
@@ -504,10 +522,13 @@ def auto_login_and_refresh(account_line):
             return None, f"浏览器自动登录发生异常: {error_msg}"
 
 def main():
-    os.makedirs("data", exist_ok=True)
-    input_file = "data/accounts.txt"
-    success_file = "data/accounts_refreshed.txt"
-    failed_file = "data/accounts_failed.txt"
+    config, config_path = load_config_from_args("Hotmail OAuth2 浏览器自动登录刷新工具")
+    ensure_data_dirs(config)
+    data_config = config["data"]
+    input_file = data_config["input_file"]
+    success_file = data_config["success_file"]
+    failed_file = data_config["failed_file"]
+    print(f"配置文件: {config_path if os.path.exists(config_path) else '未找到，使用内置默认值'}")
     
     if os.path.exists(input_file):
         print(f"检测到 {input_file} 文件，开启自动化模拟登录批量刷新模式...")
@@ -525,7 +546,7 @@ def main():
                 parts = line.split("----")
                 email_addr = parts[0] if len(parts) > 0 else "Unknown"
                 
-                res, error = auto_login_and_refresh(line)
+                res, error = auto_login_and_refresh(line, config)
                 if not error and res:
                     new_refresh_token = res.get("refresh_token")
                     new_parts = list(parts)
