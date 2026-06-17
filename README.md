@@ -1,88 +1,154 @@
-# Hotmail OAuth2 Token Auto-Refresher (自动化微软邮箱授权刷新工具)
+# Hotmail OAuth2 Token Auto-Refresher
 
-本仓库提供了一套用于批量自动模拟登录、邮箱验证码实时查收、并刷新 Hotmail/Outlook OAuth2 令牌（Refresh Token & Access Token）的完整自动化解决方案。
+用于批量刷新Hotmail/Outlook账号OAuth2令牌的自动化工具。它优先使用RefreshToken通过API快速刷新；当RefreshToken失效时，可通过Playwright启动浏览器完成交互式登录、辅助邮箱验证码验证，并在授权跳转过程中捕获OAuth授权码后换取新Token。
 
-针对微软最新增加的各种风控和认证限制（如：FIDO/Passkey 强认证提示、登录后秒跳到 `common/wrongplace` 错误页、辅助邮箱双重验证等），本工具通过 Playwright 底层事件拦截和 IMAP 联动进行了完美的破解和自动化处理。
-
----
-
-## ✨ 功能特性
-
-- **FIDO/Passkey 强认证绕过**：自动禁用 WebAuthn APIs，强制微软登录页面回退至标准密码与辅助邮箱验证，解决无头浏览器被系统 PIN/面容提示卡死的问题。
-- **辅助邮箱验证码自动提取**：支持连接辅助邮箱（如 `hotday.top` 域名 IMAP 邮件服务器），在后台实时轮询并正则解析最新接收到的 6/7 位安全验证码。
-- **秒级重定向 code 捕获**：微软最近对 `nativeclient` 进行了限制，授权成功后会在一瞬间重定向至 `/common/wrongplace` 错误页导致常规脚本断流。本工具通过**注册 Playwright 底层 `request` 和 `framenavigated` 事件监听器**，在页面跳转前的微秒级时间内截获授权码，100% 成功兑换 Token。
-- **新版微软验证页面全自动适配**：自动适配微软 2025 年更新的新版验证 UI，包括 "Send a code" 按钮点击、辅助邮箱确认输入、以及 6 位 `codeEntry` 独立输入框的逐位填入。同时兼容旧版 `#iOtcon` 单输入框模式。
-- **智能限流恢复**：当遇到微软 `ppsecure/post.srf` 限流页面（"Too Many Requests"）时，自动记录失败账号，支持冷却后重试。微软通常会记住之前的验证状态，重试时直接预授权放行。
-- **批量并发与高鲁棒性**：
-  - 支持从 `data/accounts.txt` 批量读取并依次刷新账号。
-  - **自动容错与错误截图**：如遇个别账号密码错误、风控锁定或触发复杂人机拼图，会自动保存带邮箱前缀的错误截图（如 `data/error_xxx_hotmail_com.png`）到本地，记录错误至 `data/accounts_failed.txt`，并**自动继续处理下一个账号**，不中断批量流程。
-  - 成功账号自动写回并输出最新格式至 `data/accounts_refreshed.txt`。
+> 仅用于你拥有或已获授权管理的账号。公开仓库不应包含任何账号、密码、RefreshToken、验证码、截图或本地配置。
 
 ---
 
-## 🛠️ 环境依赖
+## 功能概览
 
-1. **Python 3.8+**
-2. **依赖包安装**：
-   ```bash
-   pip install playwright imaplib
-   ```
-3. **安装 Playwright Chromium 浏览器**：
-   ```bash
-   playwright install chromium
-   ```
+- **API快速刷新**：`refresh.py` 在RefreshToken仍有效时直接调用微软OAuth端点刷新Token。
+- **浏览器交互式刷新**：`automate_login.py` 处理RefreshToken失效后的登录、辅助邮箱验证、授权码捕获和Token置换。
+- **辅助邮箱验证码轮询**：通过IMAP连接辅助邮箱，轮询并解析微软发送的6/7位验证码。
+- **授权码瞬时捕获**：监听Playwright的 `request` 和 `framenavigated` 事件，捕获跳转到 `nativeclient` 时出现的 `code` 参数。
+- **新版验证页面兼容**：支持新版 `Send a code`、`proof-confirmation-email-input`、`codeEntry-0` 到 `codeEntry-5`，并保留旧版 `iProofEmail`/`iOtcon` 回退。
+- **批量容错**：单个账号失败不会终止批量流程；失败账号会写入失败文件，并尽量保存现场截图。
+- **JSON配置化**：数据路径、IMAP、OAuth端点、浏览器参数和主要等待/轮询参数可通过配置文件调整。
 
 ---
 
-## 🚀 快速使用
+## 环境要求
 
-### 1. 账号数据格式
+- Python 3.8+
+- Playwright
+- Playwright Chromium浏览器
 
-本工具支持微软标准的多段格式，通常为：
-`邮箱----密码----ClientID----RefreshToken----辅助邮箱----辅助邮箱密码`
+安装依赖：
 
-### 2. 批量刷新模式
+```bash
+pip install playwright
+playwright install chromium
+```
 
-1. 在项目根目录下创建 `data/` 子目录，并在其中创建 `accounts.txt`，将需要刷新的账号逐行填入。
-2. 运行脚本：
-   ```bash
-   python automate_login.py
-   ```
-3. 脚本会自动进行静默（Headless）登录刷新：
-   - 成功账号保存在 `data/accounts_refreshed.txt`。
-   - 失败账号与错误详情保存在 `data/accounts_failed.txt`，并在本地生成对应的错误现场截图。
+`imaplib`、`email`、`urllib` 等为Python标准库，不需要额外安装。
 
-### 3. 配置文件
+---
 
-脚本默认读取 `config.json`。如果该文件不存在，会使用代码内置默认值，行为与当前默认 `data/accounts.txt` 流程一致。
+## 快速开始
 
-公开仓库只提交 `config.example.json`；本地使用时可复制为 `config.json` 后调整：
+### 1. 准备账号数据
+
+在项目根目录创建 `data/accounts.txt`。每行一个账号，格式为：
+
+```text
+邮箱----密码----ClientID----RefreshToken----辅助邮箱----辅助邮箱密码
+```
+
+示例中不要使用真实数据提交到Git。`data/` 下的账号、结果和截图文件已被忽略。
+
+### 2. 先尝试API快速刷新
+
+RefreshToken仍有效时，优先使用：
+
+```bash
+python refresh.py
+```
+
+默认读取 `data/accounts.txt`，成功结果写入 `data/accounts_refreshed.txt`，失败结果写入 `data/accounts_failed.txt`。
+
+### 3. RefreshToken失效后使用浏览器流程
+
+当API返回 `invalid_grant` 或RefreshToken无法刷新时，使用：
+
+```bash
+python automate_login.py
+```
+
+脚本会启动无头Chromium，尝试完成微软登录、辅助邮箱验证和授权码捕获。失败时会把失败账号写入 `data/accounts_failed.txt`，并在配置的调试目录中保存错误截图。
+
+---
+
+## 配置文件
+
+脚本默认读取 `config.json`。如果文件不存在，会使用 `config.py` 内置默认值，默认行为仍是读取 `data/accounts.txt`。
+
+公开仓库只提交 `config.example.json`。本地使用时复制一份：
 
 ```bash
 cp config.example.json config.json
 ```
 
-也可以通过命令行指定其它配置文件：
+也可以通过命令行指定配置文件：
 
 ```bash
-python automate_login.py --config config.local.json
 python refresh.py --config config.local.json
+python automate_login.py --config config.local.json
 ```
 
-当前支持配置数据文件路径、IMAP服务器、OAuth端点、浏览器headless/user-agent和主要等待/轮询参数。账号、密码、RefreshToken、辅助邮箱密码仍然只放在 `data/accounts.txt` 中，不要写入配置文件。
+可配置内容包括：
 
-### 4. API快速刷新模式(不启动浏览器)
+- `data`：输入文件、成功文件、失败文件、调试输出目录
+- `imap`：主机、端口、SSL、连接超时、轮询次数、轮询间隔
+- `oauth`：授权端点、Token端点、redirect_uri、scope
+- `browser`：headless模式、user_agent
+- `waits`：主要页面等待、验证码等待和授权码轮询参数
 
-若您的 Refresh Token 尚未过期，只想快速用 API 置换新的 Access Token，可运行：
-```bash
-python refresh.py
-```
-这会直接走 HTTP 请求，速度极快。
+不要把账号、密码、RefreshToken、辅助邮箱密码写入 `config.json` 或 `config.example.json`。这些敏感数据只应放在被Git忽略的账号数据文件中。
 
 ---
 
-## 📸 错误排查示例
+## 文件结构
 
-如果批量运行结束后有失败账号，您可以直接打开生成的 `.png` 截图文件。例如，由于多次登录错误被微软风控锁定的账号，会截图并记录如下：
-- `error_xxxx_hotmail_com.png` -> 画面直接显示：*"Sign-in is blocked..."*
-这为您提供了最直观的线上自动化运行状态现场诊断。
+```text
+.
+├── automate_login.py      # 浏览器交互式登录与Token刷新
+├── refresh.py             # API快速Token刷新
+├── config.py              # 默认配置、JSON加载和参数合并
+├── config.example.json    # 可提交的配置模板
+├── data/.gitignore        # 忽略data目录内的敏感运行数据
+└── AGENTS.md              # 项目交接与Agent维护说明
+```
+
+---
+
+## 安全与公开前检查
+
+设为public前建议确认：
+
+```bash
+git status --short
+git log --oneline --all
+git check-ignore -v config.json data/accounts.txt data/accounts_refreshed.txt data/accounts_failed.txt data/error_test.png
+```
+
+同时用你确认曾使用过的真实邮箱、Token片段、密码片段或辅助邮箱域名扫描历史：
+
+```bash
+git grep -n -I -F "替换成真实敏感片段" $(git rev-list --all)
+```
+
+必须满足：
+
+- `config.json` 被忽略，且未提交
+- `data/accounts.txt`、刷新结果、失败结果和截图被忽略，且未提交
+- Git历史中没有真实邮箱、密码、RefreshToken、辅助邮箱密码或截图
+- 如果历史曾经暴露过凭据，应先轮换凭据并重建干净历史
+
+---
+
+## 故障排查
+
+- **未检测到账号文件**：确认 `data/accounts.txt` 存在，或检查配置文件中的 `data.input_file`。
+- **Playwright缺失**：运行 `pip install playwright` 和 `playwright install chromium`。
+- **收不到验证码**：检查 `imap.host`、`imap.port`、辅助邮箱账号密码和服务器SSL设置。
+- **被微软限流**：遇到 `ppsecure/post.srf` 或TooManyRequests时，建议冷却约5分钟后重试失败账号。
+- **授权码未捕获**：保留 `nativeclient` 事件监听逻辑，查看调试截图和失败文件中的最终URL。
+
+---
+
+## 维护约定
+
+- 不要提交真实账号数据、私有配置、运行结果或截图。
+- 不要移除WebAuthn禁用脚本和 `nativeclient` 事件监听，它们是浏览器流程稳定性的关键。
+- 新增配置项时同步更新 `config.py`、`config.example.json`、README和AGENTS。
