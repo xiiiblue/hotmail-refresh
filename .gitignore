@@ -1,0 +1,17 @@
+# Sensitive data directory and files
+data/accounts*.txt
+data/error_*.png
+accounts.txt
+accounts_refreshed.txt
+accounts_failed.txt
+
+# Screenshots and trace outputs
+*.png
+trace_*
+
+# Python caches and local files
+__pycache__/
+*.pyc
+.env
+.vscode/
+.idea/
